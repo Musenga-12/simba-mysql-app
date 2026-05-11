@@ -3,12 +3,11 @@ import { Link } from 'react-router-dom'
 import { User, ShoppingBag, Mail, Phone, Save, ArrowRight } from 'lucide-react'
 import { useLang } from '../context/LangContext.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
-import { supabase } from '../context/AuthContext.jsx'
 import { useToast } from '../components/Toast.jsx'
 
 export default function Profile() {
   const { t } = useLang()
-  const { user, profile } = useAuth()
+  const { user, profile, updateProfile } = useAuth()
   const { addToast } = useToast()
   const [form, setForm] = useState({ full_name: '', phone: '' })
   const [saving, setSaving] = useState(false)
@@ -20,12 +19,19 @@ export default function Profile() {
   const handleSave = async (e) => {
     e.preventDefault()
     setSaving(true)
-    const { error } = await supabase.from('profiles')
-      .update({ full_name: form.full_name.trim(), phone: form.phone.trim() })
-      .eq('id', user.id)
-    if (error) addToast(t('error_load'), 'error')
-    else addToast(t('profile_saved'), 'success')
-    setSaving(false)
+    try {
+      await updateProfile({
+        full_name: form.full_name.trim(),
+        phone: form.phone.trim(),
+        address: profile?.address || '',
+        city: profile?.city || 'Kigali',
+      })
+      addToast(t('profile_saved'), 'success')
+    } catch {
+      addToast(t('error_load'), 'error')
+    } finally {
+      setSaving(false)
+    }
   }
 
   const inputClass = 'w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 focus:border-simba-red focus:outline-none text-sm text-gray-800 dark:text-gray-200'

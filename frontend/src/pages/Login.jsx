@@ -27,7 +27,7 @@ export default function Login() {
       addToast(t('login_success'), 'success')
       navigate(next)
     } catch (err) {
-      setError(err.message || t('login_error'))
+      setError(err?.response?.data?.detail || err.message || t('login_error'))
     } finally {
       setLoading(false)
     }

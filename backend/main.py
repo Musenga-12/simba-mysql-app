@@ -4,7 +4,7 @@ load_dotenv()
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from routers import products, orders, dashboard, contact, reviews, ai
+from routers import ai, auth, products
 
 app = FastAPI(title="Simba 2.0 API")
 
@@ -23,11 +23,16 @@ app.add_middleware(
 )
 
 app.include_router(products.router, prefix="/api/products", tags=["products"])
-app.include_router(orders.router, prefix="/api/orders", tags=["orders"])
-app.include_router(dashboard.router, prefix="/api/dashboard", tags=["dashboard"])
-app.include_router(contact.router, prefix="/api/contact", tags=["contact"])
-app.include_router(reviews.router, prefix="/api/reviews", tags=["reviews"])
+app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(ai.router, prefix="/api/ai/chat", tags=["ai"])
+
+if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_SERVICE_KEY"):
+    from routers import contact, dashboard, orders, reviews
+
+    app.include_router(orders.router, prefix="/api/orders", tags=["orders"])
+    app.include_router(dashboard.router, prefix="/api/dashboard", tags=["dashboard"])
+    app.include_router(contact.router, prefix="/api/contact", tags=["contact"])
+    app.include_router(reviews.router, prefix="/api/reviews", tags=["reviews"])
 
 @app.get("/")
 def root():

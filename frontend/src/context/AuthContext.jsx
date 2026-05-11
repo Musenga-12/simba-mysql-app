@@ -1,20 +1,17 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react'
-import { createClient } from '@supabase/supabase-js'
-
-const supabase = createClient(
-  import.meta.env.VITE_SUPABASE_URL,
-  import.meta.env.VITE_SUPABASE_ANON_KEY
-)
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import client from '../api/client.js'
 
 const AuthContext = createContext(null)
+const TOKEN_KEY = 'simba_auth_token'
 
-function withTimeout(promise, ms = 8000) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('Timed out')), ms)
-    }),
-  ])
+function toSession(data) {
+  if (!data?.access_token) return null
+  return { access_token: data.access_token }
+}
+
+function toUser(profile) {
+  if (!profile) return null
+  return { id: profile.id, email: profile.email }
 }
 
 export function AuthProvider({ children }) {
@@ -23,116 +20,122 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true)
   const [session, setSession] = useState(null)
 
-  const fetchProfile = useCallback(async (userId) => {
-    if (!userId) return null
-    const { data } = await withTimeout(
-      supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .single()
-    )
+  const syncAuth = useCallback((data) => {
+    const nextSession = toSession(data)
+    const nextProfile = data?.profile || data || null
+    setSession(nextSession)
+    setProfile(nextProfile)
+    setUser(toUser(nextProfile))
+    if (nextSession?.access_token) {
+      localStorage.setItem(TOKEN_KEY, nextSession.access_token)
+    }
     return data
   }, [])
-
-  const syncSessionState = useCallback((nextSession) => {
-    setSession(nextSession)
-    setUser(nextSession?.user ?? null)
-
-    if (!nextSession?.user) {
-      setProfile(null)
-      return Promise.resolve()
-    }
-
-    return fetchProfile(nextSession.user.id)
-      .then((p) => setProfile(p))
-      .catch(() => setProfile(null))
-  }, [fetchProfile])
 
   useEffect(() => {
     let mounted = true
+    const token = localStorage.getItem(TOKEN_KEY)
 
-    supabase.auth.getSession()
-      .then(({ data: { session } }) => {
+    if (!token) {
+      setLoading(false)
+      return () => { mounted = false }
+    }
+
+    client.get('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => {
         if (!mounted) return
-        setLoading(false)
-        syncSessionState(session)
+        setSession({ access_token: token })
+        setProfile(res.data)
+        setUser(toUser(res.data))
       })
       .catch(() => {
         if (!mounted) return
-        setUser(null)
-        setProfile(null)
+        localStorage.removeItem(TOKEN_KEY)
         setSession(null)
-        setLoading(false)
+        setProfile(null)
+        setUser(null)
+      })
+      .finally(() => {
+        if (mounted) setLoading(false)
       })
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!mounted) return
-      setLoading(false)
-      syncSessionState(session)
-    })
-
-    return () => {
-      mounted = false
-      subscription.unsubscribe()
-    }
-  }, [syncSessionState])
-
-  const login = useCallback(async (email, password) => {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password })
-    if (error) throw error
-    await syncSessionState(data.session ?? null)
-    return data
-  }, [syncSessionState])
-
-  const register = useCallback(async (email, password, fullName, phone) => {
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: { full_name: fullName, role: 'buyer', phone: phone || '' }
-      }
-    })
-    if (error) throw error
-    return data
+    return () => { mounted = false }
   }, [])
 
+  const login = useCallback(async (email, password) => {
+    const { data } = await client.post('/api/auth/login', { email, password })
+    return syncAuth(data)
+  }, [syncAuth])
+
+  const register = useCallback(async (email, password, fullName, phone) => {
+    const { data } = await client.post('/api/auth/register', {
+      email,
+      password,
+      full_name: fullName,
+      phone: phone || '',
+    })
+    return syncAuth(data)
+  }, [syncAuth])
+
+  const updateProfile = useCallback(async (payload) => {
+    const token = session?.access_token || localStorage.getItem(TOKEN_KEY)
+    const { data } = await client.put('/api/auth/profile', payload, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    setProfile(data)
+    setUser(toUser(data))
+    return data
+  }, [session?.access_token])
+
   const logout = useCallback(async () => {
-    try { await supabase.auth.signOut({ scope: 'local' }) } catch (_) {}
+    localStorage.removeItem(TOKEN_KEY)
     setUser(null)
     setProfile(null)
     setSession(null)
   }, [])
 
   const getToken = useCallback(async () => {
-    const currentToken = session?.access_token
-    if (currentToken) return currentToken
-
-    const { data, error } = await supabase.auth.getSession()
-    if (error) throw error
-
-    const nextSession = data.session ?? null
-    setSession(nextSession)
-    setUser(nextSession?.user ?? null)
-    if (!nextSession?.user) {
-      setProfile(null)
-    } else {
-      fetchProfile(nextSession.user.id)
-        .then((p) => setProfile(p))
-        .catch(() => setProfile(null))
-    }
-
-    return nextSession?.access_token || null
-  }, [fetchProfile, session?.access_token])
+    return session?.access_token || localStorage.getItem(TOKEN_KEY)
+  }, [session?.access_token])
 
   const isMarketRep = profile?.role === 'market_rep'
 
   return (
-    <AuthContext.Provider value={{ user, profile, loading, login, register, logout, getToken, isMarketRep }}>
+    <AuthContext.Provider value={{ user, profile, loading, login, register, logout, getToken, updateProfile, isMarketRep }}>
       {children}
     </AuthContext.Provider>
   )
 }
 
 export const useAuth = () => useContext(AuthContext)
-export { supabase }
+
+export const supabase = {
+  from(table) {
+    const state = { table, orderBy: null, ascending: true, limitValue: null }
+    const chain = {
+      select() { return chain },
+      order(column, options = {}) {
+        state.orderBy = column
+        state.ascending = options.ascending !== false
+        return chain
+      },
+      limit(value) {
+        state.limitValue = value
+        return Promise.resolve({ data: [], error: null })
+      },
+      insert() {
+        return Promise.resolve({ data: null, error: new Error('Use API routes for local MySQL writes') })
+      },
+      update() { return chain },
+      eq() {
+        return Promise.resolve({ data: null, error: new Error('Use API routes for local MySQL writes') })
+      },
+      then(resolve) {
+        return Promise.resolve({ data: [], error: null }).then(resolve)
+      },
+    }
+    return chain
+  },
+}
